@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>DSH sidebar batch deletion check</title>
+<style>
+  /* css */
+  :root {
+    --dsw-alias-label-primary: #1a202b;
+    --dsw-alias-label-secondary: #596370;
+    --dsw-alias-interactive-bg-hover: #e3eaf6;
+    --dsh-sidebar-paint-inset: 4px;
+    --dsh-sidebar-row-padding: 12px;
+    --dsw-radius-md: 8px;
+  }
+  body { margin: 0; font: 14px/1.4 system-ui; }
+  #app { width: 232px; color: #19202b; background: #f5f6f8; }
+  .footer { display: flex; }
+  [data-slot], [data-slot-item] { display: contents; }
+  #report { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<pre id="report"></pre>
+<script>
+  const report = document.getElementById('report')
+  const checks = []
+  const output = data => { report.textContent = encodeURIComponent(JSON.stringify({ checks, ...data })) }
+  let failure
+  const fail = error => { failure ??= String(error.stack || error); output({ error: failure }) }
+  window.addEventListener('error', event => fail(event.error || event.message))
+  const modules = new Map()
+  const loaded = new Map()
+  const reactId = '@deepseek-ai/dsh-client-ui-react'
+  window.__ModuleLoader__ = { load(entry) { modules.set(entry.chunk ? entry.id + '/' + entry.chunk : entry.id, entry) } }
+  function load(name) {
+    if (name === 'react/jsx-runtime') name = 'react-jsx-runtime'
+    if (name.startsWith('react')) name = reactId + '/client.' + name + '.js'
+    name = name.replace(/\/client$/, '')
+    if (!loaded.has(name)) {
+      const entry = modules.get(name)
+      if (!entry) throw new Error('Missing module ' + name)
+      loaded.set(name, entry.factory(dep => load(dep.startsWith('./') ? entry.id + '/' + dep.slice(2) : dep)))
+    }
+    return loaded.get(name)
+  }
+</script>
+<!-- scripts -->
+<script>
+  const React = load('react')
+  const h = React.createElement
+  const host = document.getElementById('app')
+  const root = load('react-dom-client').createRoot(host)
+  const entries = new Map()
+  const cleanup = []
+  const calls = []
+  const effects = new Set()
+  const labels = { a: '整理周报', b: '整理周报', c: '运行中的会话', d: '当前会话', e: '未展开的项目' }
+  const list = {
+    phase: 'ready', ids: Object.keys(labels),
+    byId: Object.fromEntries(Object.entries(labels).map(([id, title]) => [id, {
+      id, title, cwd: 'E:/demo/' + id, updatedAt: 42, blank: false, running: id === 'c',
+      retainedBy: id === 'd' ? { mainView: 1 } : {},
+    }])),
+  }
+  function observable(snapshot) {
+    const listeners = new Set()
+    return {
+      getSnapshot: () => snapshot,
+      set(value) { snapshot = value; for (const fn of listeners) fn() },
+      subscribe(fn) {
+        const listener = () => fn()
+        listeners.add(listener)
+        effects.add(listener)
+        return () => { listeners.delete(listener); effects.delete(listener) }
+      },
+    }
+  }
+  // Supply the store and Cordis services the real DSH context-menu module expects.
+  loaded.set('@deepseek-ai/dsh-client-store', {
+    createSnapshotStore: observable,
+    defineStore: ({ init, actions }) => ({
+      create() {
+        const store = observable(init())
+        store.actions = Object.fromEntries(Object.entries(actions).map(([name, mutate]) => [name, (...args) => {
+          const draft = { ...store.getSnapshot() }
+          mutate(draft, ...args)
+          store.set(draft)
+        }]))
+        return store
+      },
+    }),
+  })
+  let bindings, menuOverlay
+  const ctx = {
+    effect(run) { cleanup.push(run()) },
+    provide(name, service) { ctx[name] = service },
+    locale: { register: () => () => {}, bind: () => key => key },
+    shortcuts: { catalog: observable([]) },
+    sessions: { list: observable(list), refresh: async () => {} },
+    remote: { session: { list: async () => ({
+      ok: true, value: { items: list.ids.map(id => ({ ...list.byId[id], sessionId: id })) },
+    }) } },
+    uiSession: { sessionStatus: observable(new Map()) },
+    slots: {
+      inject(_name, register) { register() },
+      provideRoot({ props }) { bindings = props.useContextMenu() },
+      registerFactory() {},
+      register({ name, id, store, inject }, view) {
+        if (id === 'context-menu' && name === 'shell.overlay') {
+          const instance = store.create()
+          menuOverlay = h(view, {
+            ...inject(), actions: instance.actions, t: key => key, useCatalog: selector => selector([]),
+            useStore: selector => selector(React.useSyncExternalStore(instance.subscribe, instance.getSnapshot)),
+            renderSlot: slot => slot === 'contextMenu.icon' ? h('i') : null,
+          })
+        } else entries.set(name, view)
+      },
+    },
+    get(name) {
+      if (name === 'remote.workspaceRegistry') return {
+        async deleteSession(id) {
+          calls.push(id)
+          await pause()
+          return id === 'b' ? { ok: false, error: { message: '权限不足' } } : { ok: true, value: { deleted: true } }
+        },
+      }
+    },
+  }
+  load('@deepseek-ai/dsh-client-ui-context-menu').apply(ctx, { resolutionTimeoutMs: { get: () => 1000 } })
+  const unregister = ctx.contextMenus.register({
+    id: 'existing', target: 'session', order: 100, resolve: () => [{ id: 'rename', label: '重命名', run() {} }],
+  })
+  load('dsh-sidebar-batch-delete').apply(ctx)
+  const tick = fn => load('react-dom').flushSync(fn)
+  const pause = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms))
+  const one = selector => document.querySelector(selector)
+  const nodes = selector => Array.from(document.querySelectorAll(selector))
+  const slot = (name, props, neighbor) => h('div', { 'data-slot': name },
+    h('div', { 'data-slot-item': '' }, neighbor),
+    h('div', { 'data-slot-item': '' }, h(entries.get(name), props)))
+  let opened = 0
+  function row(id) {
+    return h('div', {
+      key: id, 'data-row-key': 'session:' + id, className: 'HOST_sessionRow', role: 'treeitem', onClick: () => opened++,
+      ...bindings.getTriggerProps({ kind: 'session', value: { sessionId: id, displayTitle: labels[id] } }, {}, id),
+    },
+    h('span', { className: 'HOST_title' }, labels[id]),
+    h('span', { className: 'HOST_rowResting' }, '12:00'),
+    h('span', { className: 'HOST_rowActions' },
+      h('button', { className: 'menu' }, '…'),
+      h('span', { className: 'HOST_rowQuickActions' },
+        slot('sidebar.workspaces.session.row.action', { sessionId: id, displayTitle: labels[id] },
+          h('button', { className: 'archive' }, '归档')))))
+  }
+  function render(ids) {
+    tick(() => root.render(h(React.Fragment, null,
+      h('div', { 'data-sidebar-scrollport': '' }, ids.map(row)),
+      h('div', { className: 'footer' }, 'Cordis'),
+      menuOverlay, h(entries.get('shell.overlay')))))
+  }
+  function check(ok, label) {
+    if (!ok) throw new Error(label + ' — ' + host.innerText + ' — ' + one('dialog')?.innerText)
+    checks.push(label)
+  }
+  async function click(selector) {
+    const el = one(selector)
+    if (!el || el.disabled) throw new Error('cannot click ' + selector)
+    tick(() => el.click())
+    await pause()
+  }
+  const menuItems = () => nodes('[data-context-menu] [role="menuitem"]')
+  async function rightClick(id) {
+    const row = one('[data-row-key="session:' + id + '"]')
+    const box = row.getBoundingClientRect()
+    const point = { clientX: box.left + 38, clientY: box.top + box.height / 2 }
+    const element = document.elementFromPoint(point.clientX, point.clientY)
+    if (!row.contains(element)) throw new Error('Right-click missed the row ' + id)
+    tick(() => element.dispatchEvent(new MouseEvent('contextmenu', {
+      button: 2, bubbles: true, cancelable: true, ...point,
+    })))
+    await pause(85)
+    if (failure) throw new Error(failure)
+    if (!menuItems().length) throw new Error('Menu did not open')
+  }
+  async function choose(text) {
+    const item = menuItems().find(button => button.textContent.trim() === text)
+    if (!item || item.disabled || item.getAttribute('aria-disabled') === 'true') {
+      throw new Error('Cannot choose ' + text + ' from ' + menuItems().map(el => el.textContent).join(', '))
+    }
+    tick(() => item.click())
+    await pause(130)
+  }
+  async function escape() {
+    tick(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', bubbles: true, cancelable: true,
+    })))
+    await pause(130)
+  }
+  ;(async () => {
+    const ids = ['a', 'b', 'c', 'd']
+    render([])
+    check(!entries.has('sidebar.footer.action') && one('.footer').innerText === 'Cordis', 'never registers a footer action')
+    render(ids)
+    check(!one('.dsbd-choice') && !one('dialog'), 'no idle controls')
+    await rightClick('b')
+    check(menuItems().map(el => el.textContent.trim()).join(',') === '重命名,批量删除', 'native session menu retains other actions')
+    await choose('批量删除')
+    check(one('[data-row-key="session:b"] input').checked && nodes('input:checked').length === 1, 'right-click preselects the target by ID')
+    check(nodes('.dsbd-choice input').length === 4 && nodes('input:disabled').length === 2, 'open and running sessions protected')
+    check(!one('.menu').offsetWidth && !one('.archive').offsetWidth && !one('.footer button'), 'selection mode leaves the footer untouched')
+    for (const n of [10, 13, 16]) {
+      host.style.zoom = n / 14
+      const box = one('[data-row-key]').getBoundingClientRect()
+      const label = document.elementFromPoint(box.x + 40, box.y + box.height / 2)
+      check(label.matches('.dsbd-choice') && one('.dsbd-choice input').offsetWidth > 0, 'row hit area at ' + n + 'px')
+    }
+    await rightClick('a')
+    check(menuItems().some(button => button.textContent.includes('删除已选会话 (1)')) &&
+      !one('[data-row-key="session:a"] input').checked, 'reopening the context menu preserves the exact selection')
+    await choose('清空选择')
+    await click('.dsbd-choice')
+    check(opened === 0 && nodes('input:checked').length === 1, 'select without opening')
+    render(['b', 'a', 'c', 'd'])
+    check(one('[data-row-key="session:a"] input').checked, 'selection follows ID on reorder')
+    render(['b', 'c', 'd'])
+    await pause()
+    await rightClick('b')
+    const disabled = menuItems().find(el => el.textContent.includes('删除已选会话 (0)'))
+    check(disabled && (disabled.disabled || disabled.getAttribute('aria-disabled') === 'true'), 'collapsed rows dropped and empty delete disabled')
+    await escape()
+    check(!menuItems().length && one('.dsbd-choice'), 'Escape closes menu first')
+    render(ids)
+    await rightClick('c')
+    await choose('全选已展开的会话')
+    check(nodes('input:checked').length === 2, 'select all limited to expanded rows')
+    await rightClick('a')
+    await choose('删除已选会话 (2)')
+    check(one('dialog').open && nodes('.dsbd-list li').length === 2 &&
+      document.activeElement.innerText === '取消' && calls.length === 0, 'confirmation has safe focus and no side effects')
+    await click('dialog button')
+    check(!one('dialog') && calls.length === 0 && nodes('input:checked').length === 2, 'cancel review')
+    await rightClick('b')
+    await choose('删除已选会话 (2)')
+    await click('dialog .dsbd-danger')
+    await pause(90)
+    check(calls.join(',') === 'b,a' && one('dialog').innerText.includes('权限不足'), 'failed item does not block next request')
+    await click('dialog button')
+    check(nodes('input:checked').length === 1 && one('[data-row-key="session:b"] input').checked, 'only failed item retained')
+    await rightClick('a')
+    await choose('退出多选')
+    check(!one('.dsbd-choice'), 'exit via session menu')
+    document.documentElement.lang = 'en'
+    await pause()
+    await rightClick('d')
+    await choose('Batch delete')
+    check(!one('input:checked'), 'language change and protected target')
+    await escape()
+    check(!one('.dsbd-choice') && calls.length === 2, 'Escape exits selection')
+    tick(() => root.unmount())
+    unregister()
+    cleanup.reverse().forEach(dispose => dispose())
+    check(!one('dialog') && !effects.size && nodes('style').length === 1, 'disposal')
+    if (!failure) output({ complete: true })
+  })().catch(fail)
+</script>
+</body>
+</html>

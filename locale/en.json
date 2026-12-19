@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Batch delete in sidebar",
+    "description": "Right-click a sidebar conversation to start batch selection. Right-click again to review and delete the selected sessions. Requires @michengai/dsh-archive-manager."
+  }
+}

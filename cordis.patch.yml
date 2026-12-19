@@ -1,0 +1,3 @@
+- insert:
+    - id: sidebar-batch-delete
+      name: 'dsh-sidebar-batch-delete'

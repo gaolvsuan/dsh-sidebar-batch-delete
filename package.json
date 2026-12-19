@@ -1,0 +1,55 @@
+{
+  "name": "dsh-sidebar-batch-delete",
+  "version": "1.1.0",
+  "description": "Right-click a DeepSeek Harness sidebar session to select conversations and permanently delete them with Archive Manager.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gaolvsuan/dsh-sidebar-batch-delete.git"
+  },
+  "homepage": "https://github.com/gaolvsuan/dsh-sidebar-batch-delete#readme",
+  "bugs": {
+    "url": "https://github.com/gaolvsuan/dsh-sidebar-batch-delete/issues"
+  },
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node --check index.js && node --check client.js",
+    "test": "node --test",
+    "test:browser": "node tools/self-check.mjs"
+  },
+  "keywords": ["dsh", "deepseek-harness", "dsh-plugin", "sidebar", "sessions"],
+  "license": "MIT",
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-session-status",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-connection"
+      ]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "侧栏批量删除",
+    "description": "右键点击侧栏会话，选择「批量删除」。勾选后再次右键，即可核对并删除已选会话。需要启用归档管理器 @michengai/dsh-archive-manager。"
+  }
+}
