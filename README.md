@@ -14,7 +14,7 @@
 ## 安装和兼容性
 
 - 需要启用 `@michengai/dsh-archive-manager`。本机核对版本为 DeepSeek Harness `0.3.0-rc.2` 和归档管理器 `1.8.1`。插件调用其 `remote.workspaceRegistry.deleteSession(id)`，不直接操作会话文件。
-- 在插件管理中从本地目录添加本插件并启用。手动安装时，在目标 profile 的 `package.json` 中将本目录作为 `link:` 依赖，并在 `dsh.profile.bundles` 中加入 `dsh-sidebar-batch-delete`。目录链接需保持有效。
+- 在「插件」页面选择「添加插件」，输入 npm 包名 `dsh-sidebar-batch-delete`，安装后启用。也可以直接选择本地插件目录。手动安装时，在目标 profile 的 `package.json` 中将本目录作为 `link:` 依赖，并在 `dsh.profile.bundles` 中加入 `dsh-sidebar-batch-delete`。目录链接需保持有效。
 - 入口使用 DSH 的 `contextMenus` 会话菜单，复选框使用 `sidebar.workspaces.session.row.action`，确认和进度弹窗使用 `shell.overlay`。原生搜索结果、空白会话和折叠窄栏没有会话行操作位。替换了会话行或菜单的第三方侧栏可能无法显示控件。
 - 当前主视图会话、运行中或等待交互的会话及其相关父会话受保护。确认后先读取宿主列表，再按 ID 逐个核对客户端状态。读取失败时不执行删除。检查和删除属于两个独立请求，其他设备仍可能在两次请求间修改会话。
 - 未收到明确的成功响应时，列表中会显示未完成原因。若连接中断，请先重新加载列表，确认会话是否仍存在。
