@@ -14,6 +14,7 @@ function harness(ids = ['a', 'b']) {
   const views = new Map()
   const calls = []
   const listeners = new Set()
+  const timers = new Map()
   const observable = getSnapshot => ({
     getSnapshot, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
   })
@@ -34,6 +35,9 @@ function harness(ids = ['a', 'b']) {
   runInNewContext(source, {
     window: { __ModuleLoader__: { load: value => { entry = value } } },
     document,
+    AbortController,
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn },
+    clearTimeout(fn) { timers.delete(fn) },
     MutationObserver: class { observe() {} disconnect() {} },
   })
   const initial = ids.map(id => ({
@@ -46,6 +50,10 @@ function harness(ids = ['a', 'b']) {
     delete: async () => success,
     read: async () => ({ ok: true, value: { items: model.host } }),
     refreshed: 0, available: true,
+    async refresh() {
+      const ids = model.list.ids.filter(id => model.host.some(row => row.sessionId === id))
+      model.list = { ...model.list, ids }
+    },
   }
   entry.factory(name => {
     if (name === 'react') return react
@@ -64,12 +72,19 @@ function harness(ids = ['a', 'b']) {
       register({ name }, view) { views.set(name, view) },
       inject(_name, register) { register() },
     },
-    sessions: { list: observable(() => model.list), async refresh() { model.refreshed++ } },
+    sessions: { list: observable(() => model.list), async refresh() { model.refreshed++; return model.refresh() } },
     uiSession: { sessionStatus: observable(() => model.statuses) },
-    remote: { session: { list: () => model.read() } },
+    remote: { session: { list: (_, signal) => model.read(signal) } },
     get(name) {
       assert.equal(name, 'remote.workspaceRegistry')
-      if (model.available) return { deleteSession(id) { calls.push(id); return model.delete(id) } }
+      if (model.available) return {
+        async deleteSession(id) {
+          calls.push(id)
+          const result = await model.delete(id)
+          if (result?.ok && result.value?.deleted) model.host = model.host.filter(row => row.sessionId !== id)
+          return result
+        },
+      }
     },
   })
   const row = sessionId => views.get('sidebar.workspaces.session.row.action')({ sessionId })
@@ -109,7 +124,12 @@ function harness(ids = ['a', 'b']) {
   }
   const text = () => [...walk(render())].flatMap(el => el.children.filter(v => typeof v === 'string')).join(' ')
   const dispose = () => cleanup.reverse().forEach(fn => fn())
-  return { calls, model, start, review, action, row, text, dispose, listeners, views, menu }
+  function expire(ms) {
+    assert.deepEqual([...timers.values()], [ms])
+    const [timer] = timers.keys()
+    timer()
+  }
+  return { calls, model, start, review, action, row, text, dispose, listeners, views, menu, expire, timers }
 }
 
 test('only the sidebar session menu starts selection, with no footer registration', async () => {
@@ -148,6 +168,18 @@ test('missing Archive Manager gives an actionable message and makes no requests'
   app.start([])
   assert.match(app.text(), /@michengai\/dsh-archive-manager/)
   assert.deepEqual(app.calls, [])
+})
+
+test('losing Archive Manager after confirmation stops the queue and leaves the dialog usable', async () => {
+  const app = harness()
+  const confirm = app.review()
+  Object.defineProperty(app.model, 'available', { get() { throw new Error('unloaded') } })
+  await confirm()
+  assert.deepEqual(app.calls, [])
+  assert.match(app.text(), /未发送.*启用归档管理器/)
+  assert.equal(app.timers.size, 0)
+  app.action('完成')()
+  assert.equal(app.text(), '')
 })
 
 test('only visible, unique, idle sessions may be selected, even if they share titles', async () => {
@@ -255,5 +287,171 @@ test('stop and plugin disposal both prevent subsequent requests', async () => {
     assert.deepEqual(app.calls, ['a'])
     if (stop === 'button') assert.match(app.text(), /已停止/)
     else assert.equal(app.listeners.size, 0)
+  }
+})
+
+test('a host-only change while deleting the previous id prevents a second deletion', async () => {
+  const app = harness(['a', 'b', 'c', 'd', 'e', 'f'])
+  let reads = 0
+  app.model.read = async () => {
+    reads++
+    return { ok: true, value: { items: structuredClone(app.model.host) } }
+  }
+  app.model.delete = async id => {
+    if (id === 'a') {
+      const [, b, c, d, e] = app.model.host
+      b.running = true
+      c.updatedAt++
+      d.projections = { values: { title: 'd' } }
+      e.parentSessionId = 'new-parent'
+      app.model.host.push({ sessionId: 'child', origin: 'subagent', parentSessionId: 'f', running: true })
+    }
+    return success
+  }
+  await app.review()()
+  assert.equal(reads, 6)
+  assert.deepEqual(app.calls, ['a'])
+  assert.match(app.text(), /未完成 5 个.*未发送.*会话已更新/)
+  assert.equal(app.timers.size, 0)
+})
+
+test('timestamp must be a valid matching integer and local changes during the host read count', async () => {
+  const app = harness(['missing', 'older', 'invalid', 'zero', 'nan', 'fraction', 'active', 'ok'])
+  const [missing, older, invalid, zero, nan, fraction] = app.model.host
+  delete missing.updatedAt
+  older.updatedAt--
+  invalid.updatedAt = '10'
+  zero.updatedAt = 0
+  nan.updatedAt = NaN
+  fraction.updatedAt = 10.1
+  app.model.read = async () => {
+    app.model.list.byId.active.retainedBy = { mainView: 1 }
+    return { ok: true, value: { items: app.model.host } }
+  }
+  await app.review()()
+  assert.deepEqual(app.calls, ['ok'])
+  assert.match(app.text(), /未完成 7 个/)
+  const other = harness()
+  delete other.model.list.byId.a.updatedAt
+  await other.review(['a', 'b'], 1)()
+  assert.deepEqual(other.calls, ['b'])
+})
+
+test('conflicting or missing host ids invalidate the snapshot and stop the queue', async () => {
+  for (const record of [{ sessionId: 'a', running: true }, {}, { sessionId: ' ' }, null]) {
+    const app = harness()
+    app.model.host.unshift(record)
+    await app.review()()
+    assert.deepEqual(app.calls, [])
+    assert.match(app.text(), /未发送.*冲突/)
+    assert.equal(app.timers.size, 0)
+  }
+})
+
+test('a failed second host read prevents every remaining request', async () => {
+  const app = harness(['a', 'b', 'c'])
+  let reads = 0
+  app.model.read = async () => ++reads === 1 ? { ok: true, value: { items: app.model.host } } : { ok: false }
+  await app.review()()
+  assert.equal(reads, 2)
+  assert.deepEqual(app.calls, ['a'])
+  assert.match(app.text(), /已删除 1 个，未完成 2 个.*未发送.*未发送/)
+})
+
+test('timeout, stop and disposal all release a pending preflight, even if the RPC ignores its signal', async () => {
+  for (const action of ['timeout', 'stop', 'dispose']) {
+    const app = harness()
+    let signal
+    const pending = Promise.withResolvers()
+    app.model.read = abort => { signal = abort; return pending.promise }
+    const done = app.review()()
+    if (action === 'timeout') app.expire(15000)
+    else if (action === 'stop') app.action('停止后续删除')()
+    else app.dispose()
+    await done
+    assert.equal(signal.aborted, true)
+    assert.equal(app.timers.size, 0)
+    if (action !== 'dispose') assert.match(app.text(), /未发送.*(超时|已停止)/)
+    pending.resolve({ ok: true, value: { items: app.model.host } })
+    await Promise.resolve()
+    assert.deepEqual(app.calls, [])
+  }
+})
+
+test('a pending mutation is never retried after timeout or stop, even after a late response', async () => {
+  for (const action of ['timeout', 'stop']) {
+    const app = harness()
+    const sent = Promise.withResolvers()
+    const pending = Promise.withResolvers()
+    app.model.delete = () => { sent.resolve(); return pending.promise }
+    const done = app.review()()
+    await sent.promise
+    if (action === 'timeout') app.expire(30000)
+    else app.action('停止后续删除')()
+    await done
+    assert.match(app.text(), /结果未知.*(超时|已停止).*勿重复删除.*未发送/)
+    assert.deepEqual(app.calls, ['a'])
+    assert.equal(app.timers.size, 0)
+    app.action('返回选择')()
+    assert.equal(app.row('a').children[0].props.disabled, true)
+    assert.equal(app.row('b').children[0].props.checked, true)
+    pending.resolve(success)
+    await Promise.resolve()
+    app.action('退出多选')()
+    app.start()
+    app.action('全选已展开的会话')()
+    assert.equal(app.row('a').children[0].props.disabled, true)
+    assert.equal(app.row('b').children[0].props.checked, true)
+    assert.deepEqual(app.calls, ['a'])
+  }
+})
+
+test('a stale or unresponsive refresh warns without resending confirmed deletes', async () => {
+  for (const action of ['timeout', 'stop', 'stale']) {
+    const app = harness(['a'])
+    const refreshing = Promise.withResolvers()
+    app.model.refresh = async () => {
+      refreshing.resolve()
+      if (action !== 'stale') return new Promise(() => {})
+      return app.model.list
+    }
+    const done = app.review()()
+    await refreshing.promise
+    if (action === 'timeout') app.expire(15000)
+    if (action === 'stop') app.action('停止等待')()
+    await done
+    assert.match(app.text(), /已删除 1 个会话.*刷新会话列表失败/)
+    assert.deepEqual(app.calls, ['a'])
+    assert.equal(app.timers.size, 0)
+  }
+})
+
+test('unknown outcome requires a fresh matching host record before manual retry', async () => {
+  for (const action of ['changed', 'gone', 'timeout', 'unchanged']) {
+    const app = harness(['a', 'b'])
+    const verifying = Promise.withResolvers()
+    let reads = 0
+    app.model.read = async () => {
+      if (++reads === 3) {
+        if (action === 'changed') app.model.host[0].updatedAt++
+        if (action === 'gone') app.model.host.shift()
+        if (action === 'timeout') { verifying.resolve(); return new Promise(() => {}) }
+      }
+      return { ok: true, value: { items: app.model.host } }
+    }
+    app.model.delete = async id => id === 'a'
+      ? { ok: false, error: { code: 'gateway/internal', message: 'disconnected' } }
+      : { ok: false, error: { message: 'denied' } }
+    const done = app.review()()
+    if (action === 'timeout') { await verifying.promise; app.expire(15000) }
+    await done
+    assert.equal(reads, 3)
+    assert.match(app.text(), /结果未知.*disconnected.*删除失败.*denied/)
+    assert.match(app.text(), action === 'unchanged' ? /已重新核对/ : /勿重复删除/)
+    app.action('返回选择')()
+    assert.equal(app.row('a').children[0].props.disabled, action !== 'unchanged')
+    assert.equal(app.row('b').children[0].props.checked, true)
+    assert.deepEqual(app.calls, ['a', 'b'])
+    assert.equal(app.timers.size, 0)
   }
 })
